@@ -7,9 +7,13 @@
 // and clip to the viewport. The numbers (paddings, gaps, margins) mirror the
 // TSX props one-for-one so the screens line up cell for cell.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::Instant;
+
+use unicode_width::UnicodeWidthStr;
 
 use crate::api::{error_message, Item, ResolveError};
 use crate::app::{App, Category, Hit, Overlay, Pane, Scroll, View};
@@ -17,14 +21,15 @@ use crate::canvas::{styled, width_of, Canvas, Rect, Style, G};
 use crate::color::Rgba;
 use crate::format::{hostname, html_to_text, relative_time};
 use crate::spinner;
-use crate::theme::{Theme, ThemeName};
-use crate::wrap::wrap;
+use crate::screen::Scrolled;
+use crate::theme::Theme;
+use crate::wrap::{wrap, wrap_text};
 
 type Line = Vec<G>;
 type Hits = Vec<(Rect, Hit)>;
 
-fn spans(parts: &[(&str, Style)]) -> Vec<G> {
-    parts.iter().flat_map(|(s, st)| styled(s, *st)).collect()
+fn spans<S: AsRef<str>>(parts: &[(S, Style)]) -> Vec<G> {
+    parts.iter().flat_map(|(s, st)| styled(s.as_ref(), *st)).collect()
 }
 
 // Yoga rounds layout edges to whole cells
@@ -54,6 +59,7 @@ pub fn render(app: &mut App, c: &mut Canvas) {
     let list = matches!(app.view, View::List);
     let mut hits = std::mem::take(&mut app.hits);
     hits.clear();
+    app.scrolled = None;
 
     let hh = header(app, c, t, list, &mut hits);
     let body = Rect::new(0, hh, w, h - hh - 2);
@@ -302,54 +308,65 @@ fn scroll_layout<T>(scroll: &mut Scroll, area: Rect, mut measure: impl FnMut(i32
     (blocks, live)
 }
 
-/// Wrapped lines drawn at one width, laid out at the height they'd need at
-/// another (see `scroll_layout`). Drawing stops at `rows`.
-struct Para {
-    lines: Arc<Vec<Line>>,
-    rows: i32,
+/// A comment's text and where its lines break at the current width.
+struct Body {
+    text: String,
+    draw_w: i32,
+    lines: Vec<Range<usize>>,
+    live_w: i32,
+    live_rows: i32,
 }
 
-impl Para {
-    fn new(gs: &[G], draw_w: i32, live_w: i32) -> Para {
-        let lines = wrap(gs, draw_w.max(1) as usize);
-        let rows = if live_w == draw_w { lines.len() } else { wrap(gs, live_w.max(1) as usize).len() } as i32;
-        Para { lines: Arc::new(lines), rows }
-    }
-
-    fn draw(&self, c: &mut Canvas, x: i32, y: i32) {
-        draw_lines(c, x, y, &self.lines[..self.lines.len().min(self.rows.max(0) as usize)]);
-    }
-}
-
-/// Wrapped comment bodies, keyed by (item, width). Rewrapping a few hundred
-/// comments on every frame was the main cost of scrolling a big thread.
+/// Wrapped comment bodies by item id. Rewrapping a few hundred comments on
+/// every frame was the main cost of scrolling a big thread.
 #[derive(Default)]
-pub struct WrapCache {
-    theme: Option<ThemeName>,
-    bodies: HashMap<(u64, i32), Arc<Vec<Line>>>,
+pub struct WrapCache(HashMap<u64, Body>);
+
+// no text, no lines (wrap would return one empty line)
+fn wrap_body(text: &str, width: i32) -> Vec<Range<usize>> {
+    if text.is_empty() {
+        vec![]
+    } else {
+        wrap_text(text, width.max(1) as usize)
+    }
 }
 
 impl WrapCache {
-    fn body(&mut self, theme: ThemeName, item: &Item, width: i32) -> Arc<Vec<Line>> {
-        if self.theme != Some(theme) || self.bodies.len() > 20_000 {
-            self.bodies.clear();
-            self.theme = Some(theme);
+    /// Rows the text takes when wrapped at `draw_w` but laid out at `live_w`
+    /// (see `scroll_layout`).
+    fn rows(&mut self, item: &Item, draw_w: i32, live_w: i32) -> i32 {
+        if self.0.len() > 20_000 && !self.0.contains_key(&item.id) {
+            self.0.clear();
         }
-        let t = theme.theme();
-        self.bodies
-            .entry((item.id, width.max(1)))
-            .or_insert_with(|| {
-                // no text, no lines (wrap would return one empty line)
-                let text = html_to_text(item.text.as_deref());
-                Arc::new(if text.is_empty() { vec![] } else { wrap(&styled(&text, Style::fg(t.text_body)), width.max(1) as usize) })
-            })
-            .clone()
+        let b = self.0.entry(item.id).or_insert_with(|| Body {
+            text: html_to_text(item.text.as_deref()),
+            draw_w: i32::MIN,
+            lines: vec![],
+            live_w: i32::MIN,
+            live_rows: 0,
+        });
+        if b.draw_w != draw_w {
+            b.lines = wrap_body(&b.text, draw_w);
+            b.draw_w = draw_w;
+        }
+        if live_w == draw_w {
+            return b.lines.len() as i32;
+        }
+        if b.live_w != live_w {
+            b.live_rows = wrap_body(&b.text, live_w).len() as i32;
+            b.live_w = live_w;
+        }
+        b.live_rows
     }
 
-    fn para(&mut self, theme: ThemeName, item: &Item, draw_w: i32, live_w: i32) -> Para {
-        let lines = self.body(theme, item, draw_w);
-        let rows = if live_w == draw_w { lines.len() } else { self.body(theme, item, live_w).len() } as i32;
-        Para { lines, rows }
+    fn draw(&self, c: &mut Canvas, id: u64, x: i32, y: i32, rows: i32, st: Style) {
+        let Some(b) = self.0.get(&id) else { return };
+        for (i, r) in b.lines.iter().take(rows.max(0) as usize).enumerate() {
+            let y = y + i as i32;
+            if (0..c.h).contains(&y) {
+                c.str(x, y, &b.text[r.clone()], st);
+            }
+        }
     }
 }
 
@@ -413,6 +430,7 @@ fn list_view(app: &mut App, c: &mut Canvas, t: &Theme, body: Rect, items: &[Arc<
     }
 
     let viewport = Rect::new(body.x, body.y, lw, body.h);
+    app.scrolled = Some(Scrolled { pane: Pane::List, y: body.y, h: body.h, top: s.top });
     hits.push((body, Hit::ScrollArea(Pane::List)));
     c.push_clip(viewport);
     for (i, r) in rows.iter().enumerate() {
@@ -472,10 +490,11 @@ fn story_row(t: &Theme, idx: usize, it: &Item, selected: bool, saved: bool, visi
 
 // ---- story detail ---------------------------------------------------------
 
-enum Block {
-    Text { y: i32, para: Para },
-    Loading { y: i32 },
-    Comment { y: i32, x: i32, w: i32, head: Para, body: Option<Para>, idx: usize },
+// A comment's place in the scrolled content.
+struct Block {
+    y: i32,
+    head: i32,
+    body: i32,
 }
 
 fn detail_view(app: &mut App, c: &mut Canvas, t: &Theme, body: Rect, story: &Item, now: Instant, hits: &mut Hits) {
@@ -521,94 +540,81 @@ fn detail_view(app: &mut App, c: &mut Canvas, t: &Theme, body: Rect, story: &Ite
     } else {
         "No comments yet."
     };
-    let theme = app.theme;
+    let empty = styled(empty_msg, Style::fg(t.status_hint));
     let flat = &app.flat;
     let collapsed = &app.collapsed;
     let cache = &mut app.wrap_cache;
+    let head_of = |idx: usize| comment_head(t, &flat[idx], idx == cursor, collapsed.contains(&flat[idx].node.item.id));
+    let head_w: Vec<i32> = (0..flat.len()).map(|i| head_of(i).iter().map(|(s, _)| s.width() as i32).sum()).collect();
 
-    let (blocks, live_w) = scroll_layout(&mut app.detail_scroll, area, |draw_w, live_w| {
-        let mut blocks = vec![];
-        let mut y = 0;
+    // (rows of the story's own text, where the loader or empty note goes, comments)
+    let ((intro, tail, blocks), live_w) = scroll_layout(&mut app.detail_scroll, area, |draw_w, live_w| {
         // content boxes have 1 column of padding each side
         let (inner, inner_live) = (draw_w - 2, live_w - 2);
-        if story.text.as_deref().is_some_and(|s| !s.is_empty()) {
-            let para = cache.para(theme, story, inner, inner_live);
-            let n = para.rows;
-            if !para.lines.is_empty() {
-                blocks.push(Block::Text { y: y + 1, para });
-                y += 1 + n;
-            }
-        }
+        let intro = cache.rows(story, inner, inner_live);
+        let mut y = if intro > 0 { 1 + intro } else { 0 };
         y += 1; // comments box paddingTop
+        let tail = y;
+        let mut blocks = Vec::with_capacity(flat.len());
         if loading {
-            blocks.push(Block::Loading { y });
             y += 1;
         } else if flat.is_empty() {
-            let para = Para::new(&styled(empty_msg, Style::fg(t.status_hint)), inner, inner_live);
-            let n = para.rows;
-            blocks.push(Block::Text { y, para });
-            y += n;
-        } else {
-            for (idx, fc) in flat.iter().enumerate() {
-                y += 1; // marginTop
-                let indent = fc.depth as i32 * 2;
-                let (bw, bw_live) = (inner - indent, inner_live - indent);
-                let is_collapsed = collapsed.contains(&fc.node.item.id);
-                let head = Para::new(&comment_head(t, fc, idx == cursor, is_collapsed), bw, bw_live);
-                let has_body = !is_collapsed && fc.node.item.text.as_deref().is_some_and(|s| !s.is_empty());
-                let body = has_body.then(|| cache.para(theme, &fc.node.item, bw, bw_live)).filter(|p| !p.lines.is_empty());
-                let n = head.rows + body.as_ref().map_or(0, |b| b.rows);
-                blocks.push(Block::Comment { y, x: 1 + indent, w: bw.max(1), head, body, idx });
-                y += n;
-            }
+            y += wrap(&empty, inner_live.max(1) as usize).len() as i32;
         }
-        (blocks, y)
+        for (idx, fc) in flat.iter().enumerate() {
+            y += 1; // marginTop
+            let indent = fc.depth as i32 * 2;
+            let live = (inner_live - indent).max(1);
+            let head = if head_w[idx] <= live { 1 } else { wrap(&spans(&head_of(idx)), live as usize).len() as i32 };
+            let folded = collapsed.contains(&fc.node.item.id);
+            let body = if folded { 0 } else { cache.rows(&fc.node.item, inner - indent, inner_live - indent) };
+            blocks.push(Block { y, head, body });
+            y += head + body;
+        }
+        ((intro, tail, blocks), y)
     });
 
     let s = &mut app.detail_scroll;
     if s.pending_into_view && !flat.is_empty() {
-        let target = blocks.iter().find_map(|b| match b {
-            Block::Comment { y, head, body, idx, .. } if *idx == cursor => {
-                Some((*y, *y + head.rows + body.as_ref().map_or(0, |b| b.rows)))
-            }
-            _ => None,
-        });
-        if let Some((a, b)) = target {
-            s.into_view(a, b);
+        if let Some(b) = blocks.get(cursor) {
+            s.into_view(b.y, b.y + b.head + b.body);
         }
         s.pending_into_view = false;
     }
 
-    let top = s.top;
+    let top = area.y - s.top;
     let viewport = Rect::new(area.x, area.y, live_w, area.h);
+    let text = Style::fg(t.text_body);
+    app.scrolled = Some(Scrolled { pane: Pane::Detail, y: area.y, h: area.h, top: s.top });
     hits.push((area, Hit::ScrollArea(Pane::Detail)));
     c.push_clip(viewport);
-    for b in &blocks {
-        match b {
-            Block::Text { y, para } => para.draw(c, 1, area.y + y - top),
-            Block::Loading { y } => {
-                let yy = area.y + y - top;
-                loader(c, &mut app.comments_spinner, 1, yy, now);
-                c.str(1 + 8 + 1, yy, "Loading comments…", Style::fg(t.status_hint));
-            }
-            Block::Comment { y, x, w, head, body, idx } => {
-                let yy = area.y + y - top;
-                let n = head.rows + body.as_ref().map_or(0, |b| b.rows);
-                if yy + n <= area.y || yy >= area.y + area.h {
-                    continue;
-                }
-                // the comment's box follows the live viewport width
-                let bw = (*w).min(live_w - 1 - *x);
-                if *idx == cursor {
-                    c.fill(Rect::new(*x, yy, bw, n), t.row_highlight);
-                }
-                head.draw(c, *x, yy);
-                hits.push((Rect::new(*x, yy, bw, head.rows).intersect(viewport), Hit::CommentHead(*idx)));
-                if let Some(b) = body {
-                    b.draw(c, *x, yy + head.rows);
-                    hits.push((Rect::new(*x, yy + head.rows, bw, b.rows).intersect(viewport), Hit::CommentBody(*idx)));
-                }
-            }
+    cache.draw(c, story.id, 1, top + 1, intro, text);
+    if loading {
+        loader(c, &mut app.comments_spinner, 1, top + tail, now);
+        c.str(1 + 8 + 1, top + tail, "Loading comments…", Style::fg(t.status_hint));
+    } else if flat.is_empty() {
+        draw_lines(c, 1, top + tail, &wrap(&empty, (area.w - 2).max(1) as usize));
+    }
+    for (idx, b) in blocks.iter().enumerate() {
+        let y = top + b.y;
+        let n = b.head + b.body;
+        if y + n <= area.y || y >= area.y + area.h {
+            continue;
+        }
+        let x = 1 + flat[idx].depth as i32 * 2;
+        let draw_w = (area.w - 1 - x).max(1);
+        // the comment's box follows the live viewport width
+        let bw = draw_w.min(live_w - 1 - x);
+        if idx == cursor {
+            c.fill(Rect::new(x, y, bw, n), t.row_highlight);
+        }
+        let mut head = wrap(&spans(&head_of(idx)), draw_w as usize);
+        head.truncate(b.head as usize);
+        draw_lines(c, x, y, &head);
+        hits.push((Rect::new(x, y, bw, b.head).intersect(viewport), Hit::CommentHead(idx)));
+        if b.body > 0 {
+            cache.draw(c, flat[idx].node.item.id, x, y + b.head, b.body, text);
+            hits.push((Rect::new(x, y + b.head, bw, b.body).intersect(viewport), Hit::CommentBody(idx)));
         }
     }
     c.pop_clip();
@@ -619,7 +625,7 @@ fn detail_view(app: &mut App, c: &mut Canvas, t: &Theme, body: Rect, story: &Ite
 }
 
 // "▶ author · age · [+] N replies"
-fn comment_head(t: &Theme, fc: &crate::tree::Flat, selected: bool, collapsed: bool) -> Vec<G> {
+fn comment_head<'a>(t: &Theme, fc: &'a crate::tree::Flat, selected: bool, collapsed: bool) -> Vec<(Cow<'a, str>, Style)> {
     let item = &fc.node.item;
     let bar = t.comment_depth[fc.depth % t.comment_depth.len()];
     let age = format!(" · {}", relative_time(item.time));
@@ -630,15 +636,15 @@ fn comment_head(t: &Theme, fc: &crate::tree::Flat, selected: bool, collapsed: bo
         hidden,
         if hidden == 1 { "y" } else { "ies" }
     );
-    let mut head = vec![
-        (if selected { "▶ " } else { "│ " }, Style::fg(bar)),
-        (item.by.as_deref().unwrap_or("?"), Style::fg(t.accent)),
-        (age.as_str(), Style::fg(t.text_dim)),
+    let mut head: Vec<(Cow<'a, str>, Style)> = vec![
+        (if selected { "▶ " } else { "│ " }.into(), Style::fg(bar)),
+        (item.by.as_deref().unwrap_or("?").into(), Style::fg(t.accent)),
+        (age.into(), Style::fg(t.text_dim)),
     ];
     if hidden > 0 || collapsed {
-        head.push((fold.as_str(), Style::fg(t.text_muted)));
+        head.push((fold.into(), Style::fg(t.text_muted)));
     }
-    spans(&head)
+    head
 }
 
 // ---- overlays -------------------------------------------------------------

@@ -5,6 +5,9 @@
 // are never trimmed, so a continuation line can start with one.
 
 use crate::canvas::G;
+use std::ops::Range;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 fn is_boundary(s: &str) -> bool {
     matches!(
@@ -13,34 +16,64 @@ fn is_boundary(s: &str) -> bool {
     )
 }
 
-pub fn wrap(gs: &[G], width: usize) -> Vec<Vec<G>> {
+// What line breaking needs to know about one grapheme.
+struct Unit {
+    w: usize,
+    boundary: bool,
+    newline: bool,
+}
+
+fn unit(s: &str, w: usize) -> Unit {
+    Unit { w, boundary: is_boundary(s), newline: s == "\n" || s == "\r\n" }
+}
+
+// each line as a range of units
+fn breaks(units: &[Unit], width: usize) -> Vec<(usize, usize)> {
     let width = width.max(1);
     let mut lines = Vec::new();
-    for para in gs.split(|g| g.s == "\n" || g.s == "\r\n") {
-        let mut rest = para;
+    let mut start = 0;
+    for para in units.split(|u| u.newline) {
+        let end = start + para.len();
+        let mut at = start;
         loop {
-            let total: usize = rest.iter().map(|g| g.w).sum();
-            if total <= width {
-                lines.push(rest.to_vec());
-                break;
-            }
             // longest prefix that fits
-            let mut n = 0;
+            let mut n = at;
             let mut used = 0;
-            while n < rest.len() && used + rest[n].w <= width {
-                used += rest[n].w;
+            while n < end && used + units[n].w <= width {
+                used += units[n].w;
                 n += 1;
             }
-            let n = n.max(1);
-            let cut = match rest[..n].iter().rposition(|g| is_boundary(&g.s)) {
-                Some(i) => i + 1,
+            if n == end {
+                lines.push((at, end));
+                break;
+            }
+            let n = n.max(at + 1);
+            let cut = match units[at..n].iter().rposition(|u| u.boundary) {
+                Some(i) => at + i + 1,
                 None => n,
             };
-            lines.push(rest[..cut].to_vec());
-            rest = &rest[cut..];
+            lines.push((at, cut));
+            at = cut;
         }
+        start = end + 1;
     }
     lines
+}
+
+pub fn wrap(gs: &[G], width: usize) -> Vec<Vec<G>> {
+    let units: Vec<Unit> = gs.iter().map(|g| unit(&g.s, g.w)).collect();
+    breaks(&units, width).into_iter().map(|(a, b)| gs[a..b].to_vec()).collect()
+}
+
+/// Wraps text of a single style: each line as a byte range of `text`.
+pub fn wrap_text(text: &str, width: usize) -> Vec<Range<usize>> {
+    let (mut units, mut at) = (Vec::with_capacity(text.len()), Vec::with_capacity(text.len() + 1));
+    for (i, g) in text.grapheme_indices(true) {
+        units.push(unit(g, if g == "\t" { 1 } else { g.width() }));
+        at.push(i);
+    }
+    at.push(text.len());
+    breaks(&units, width).into_iter().map(|(a, b)| at[a]..at[b]).collect()
 }
 
 #[cfg(test)]
@@ -50,10 +83,12 @@ mod tests {
     use crate::color::Rgba;
 
     fn w(s: &str) -> Vec<String> {
-        wrap(&styled(s, Style::fg(Rgba::WHITE)), 12)
+        let lines: Vec<String> = wrap(&styled(s, Style::fg(Rgba::WHITE)), 12)
             .into_iter()
-            .map(|l| l.into_iter().map(|g| g.s).collect())
-            .collect()
+            .map(|l| l.iter().map(|g| g.s.as_str()).collect())
+            .collect();
+        assert_eq!(lines, wrap_text(s, 12).into_iter().map(|r| &s[r]).collect::<Vec<_>>());
+        lines
     }
 
     // Every expectation below is OpenTUI's actual output at width 12.

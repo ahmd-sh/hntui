@@ -6,6 +6,7 @@ mod color;
 mod config;
 mod format;
 mod notes;
+mod screen;
 mod spinner;
 mod store;
 mod theme;
@@ -24,6 +25,7 @@ use tokio::sync::mpsc;
 use app::{Action, App, Msg};
 use canvas::Canvas;
 use config::ThemeSetting;
+use screen::Screen;
 use theme::ThemeName;
 use wipe::Wipe;
 
@@ -119,6 +121,8 @@ async fn main() -> std::io::Result<()> {
 
     // raw mode + alternate screen + a panic hook that restores the terminal
     let mut terminal = ratatui::init();
+    terminal.hide_cursor()?;
+    let mut screen = Screen::default();
     if mouse {
         let _ = execute!(std::io::stdout(), EnableMouseCapture);
         // ratatui's hook restores the screen but not mouse reporting; without
@@ -168,7 +172,7 @@ async fn main() -> std::io::Result<()> {
                     wipe = None;
                 }
             }
-            terminal.draw(|f| frame.flush_into(f.buffer_mut()))?;
+            screen.draw(&frame, app.scrolled, &mut std::io::stdout().lock())?;
             last = Some(frame);
             dirty = false;
         }
@@ -215,6 +219,7 @@ async fn main() -> std::io::Result<()> {
     if mouse {
         let _ = execute!(std::io::stdout(), DisableMouseCapture);
     }
+    let _ = terminal.show_cursor();
     ratatui::restore();
     // in-flight requests don't need a graceful goodbye
     std::process::exit(0);

@@ -15,11 +15,15 @@ jobs:
       fail-fast: false # one target failing shouldn't cancel the others
       matrix:
         include:
-          - os: macos-14 # Apple Silicon
+          # macos-latest, not a pinned version: releases are rare, and a
+          # pinned image (macos-14) was retired between two of them. Which
+          # macOS the runner has doesn't matter to users: Rust builds for
+          # macOS 11 and up either way.
+          - os: macos-latest # Apple Silicon
             target: aarch64-apple-darwin
             suffix: darwin-arm64
           # Intel Macs: cross-compiled on the Apple Silicon runner
-          - os: macos-14
+          - os: macos-latest
             target: x86_64-apple-darwin
             suffix: darwin-x64
           # Linux builds link musl statically: one binary runs on any distro,

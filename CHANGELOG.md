@@ -6,12 +6,12 @@ hntui has been rewritten in Rust. It looks and works the same and no longer need
 
 | | 0.5.1 | 0.6.0 |
 |---|---|---|
-| Binary size | 65 MB | 3.6 MB |
-| Time to first screen | ~72 ms | ~17 ms |
-| Memory, story list | ~91 MB | ~17 MB |
-| Memory, a 430-comment thread | ~200 MB | ~54 MB |
-| CPU while scrolling that thread | ~78% | ~30% |
-| CPU while idle | ~0.3% | 0% |
+| Binary size | 68 MB | 3.7 MB |
+| Time to first screen | ~100 ms | ~13 ms |
+| Memory, story list | ~89 MB | ~17 MB |
+| Memory, a 430-comment thread | ~191 MB | ~33 MB |
+| CPU while scrolling that thread | ~57% | ~6% |
+| CPU while idle | ~0.6% | 0% |
 
 (measured on an Apple Silicon Mac)
 

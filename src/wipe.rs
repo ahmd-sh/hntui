@@ -59,6 +59,9 @@ impl Wipe {
             return false;
         }
         let t = (self.start.elapsed().as_secs_f32() / DURATION.as_secs_f32()).min(1.0);
+        if t >= 1.0 {
+            return false;
+        }
         let eased = 1.0 - (1.0 - t) * (1.0 - t); // ease-out: fast ignition, soft landing
         let r = eased * (self.max_dist + EDGE_WIDTH);
         for i in 0..self.dist.len() {
@@ -77,6 +80,6 @@ impl Wipe {
                 live.put(x, y, &c.sym, 1, c.fg, c.bg, c.bold);
             }
         }
-        t < 1.0
+        true
     }
 }

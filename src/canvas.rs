@@ -6,6 +6,7 @@
 // dimmed overlay backdrop, the row highlight, the 80% body) need this layer.
 
 use crate::color::{blend, Rgba};
+use compact_str::CompactString;
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
 use unicode_segmentation::UnicodeSegmentation;
@@ -13,7 +14,7 @@ use unicode_width::UnicodeWidthStr;
 
 #[derive(Clone, Debug)]
 pub struct Cell {
-    pub sym: String,
+    pub sym: CompactString,
     pub fg: Rgba,
     pub bg: Rgba,
     pub bold: bool,
@@ -23,7 +24,7 @@ pub struct Cell {
 
 impl Default for Cell {
     fn default() -> Self {
-        Cell { sym: " ".into(), fg: Rgba::WHITE, bg: Rgba::TRANSPARENT, bold: false, cont: false }
+        Cell { sym: CompactString::const_new(" "), fg: Rgba::WHITE, bg: Rgba::TRANSPARENT, bold: false, cont: false }
     }
 }
 
@@ -77,7 +78,7 @@ impl Style {
 /// One grapheme with its display width and style: the unit of layout.
 #[derive(Clone, Debug)]
 pub struct G {
-    pub s: String,
+    pub s: CompactString,
     pub w: usize,
     pub st: Style,
 }
@@ -87,7 +88,7 @@ pub fn styled(text: &str, st: Style) -> Vec<G> {
         .map(|g| {
             // tabs render as a single space cell; HN text basically never has them
             let s = if g == "\t" { " " } else { g };
-            G { s: s.to_string(), w: if s == "\n" || s == "\r\n" { 0 } else { s.width() }, st }
+            G { s: s.into(), w: if s == "\n" || s == "\r\n" { 0 } else { s.width() }, st }
         })
         .collect()
 }
@@ -141,16 +142,16 @@ impl Canvas {
                 Cell { sym: dest.sym, fg: blend(bg, dest.fg), bg: final_bg, bold: dest.bold, cont: false }
             } else {
                 let final_fg = if fg.a < 1.0 { blend(fg, dest.bg) } else { fg };
-                Cell { sym: sym.to_string(), fg: final_fg, bg: final_bg, bold, cont: false }
+                Cell { sym: sym.into(), fg: final_fg, bg: final_bg, bold, cont: false }
             }
         } else {
-            Cell { sym: sym.to_string(), fg, bg, bold, cont: false }
+            Cell { sym: sym.into(), fg, bg, bold, cont: false }
         };
         let bg_after = cell.bg;
         self.cells[idx] = cell;
         if w == 2 && x + 1 < self.w && self.clip.last().unwrap().contains(x + 1, y) {
             let c = &mut self.cells[idx + 1];
-            *c = Cell { sym: String::new(), fg, bg: bg_after, bold, cont: true };
+            *c = Cell { sym: CompactString::const_new(""), fg, bg: bg_after, bold, cont: true };
         }
     }
 
@@ -176,7 +177,16 @@ impl Canvas {
     }
 
     pub fn str(&mut self, x: i32, y: i32, s: &str, st: Style) -> i32 {
-        self.text(x, y, &styled(s, st))
+        let mut cx = x;
+        for g in s.graphemes(true) {
+            let g = if g == "\t" { " " } else { g };
+            let w = if g == "\n" || g == "\r\n" { 0 } else { g.width() };
+            if w > 0 {
+                self.put(cx, y, g, w, st.fg, st.bg, st.bold);
+                cx += w as i32;
+            }
+        }
+        cx
     }
 
     pub fn hline(&mut self, x: i32, y: i32, w: i32, ch: &str, fg: Rgba, bg: Rgba) {

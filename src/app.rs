@@ -20,6 +20,7 @@ use crate::canvas::Rect;
 use crate::clipboard;
 use crate::color::Rgba;
 use crate::format::{extract_links, html_to_text, now_millis, parse_hn_item_link, HnItemRef, Link};
+use crate::screen::Scrolled;
 use crate::spinner;
 use crate::store::{self, HistoryEntry, SavedEntry, HISTORY_CAP};
 use crate::theme::ThemeName;
@@ -211,9 +212,9 @@ impl Scroll {
 
     /// Thumb in half-cell units: (start, size) — OpenTUI's Slider math.
     pub fn thumb(&self, track: i32) -> (i32, i32) {
-        let vtrack = track * 2;
+        let vtrack = (track * 2).max(0);
         let range = (self.content - self.viewport).max(0) as f32;
-        if range == 0.0 {
+        if range == 0.0 || vtrack == 0 {
             return (0, vtrack);
         }
         let vp = self.slider_vp.unwrap_or(1.0).max(1.0); // Slider: max(1, viewPortSize)
@@ -406,6 +407,8 @@ pub struct App {
     drag: Option<Drag>,
     last_body_click: Option<(u64, Instant)>,
     pub wrap_cache: crate::ui::WrapCache,
+    // where the last frame's main pane was scrolled to
+    pub scrolled: Option<Scrolled>,
 }
 
 pub fn open_url(url: &str) {
@@ -492,6 +495,7 @@ impl App {
             drag: None,
             last_body_click: None,
             wrap_cache: Default::default(),
+            scrolled: None,
         };
         // one update check per launch, silently skipped when offline
         let tx = app.tx.clone();

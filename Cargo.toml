@@ -17,6 +17,7 @@ url = "2"
 unicode-width = "0.2"
 unicode-segmentation = "1"
 fastrand = "2"
+compact_str = "0.8"
 toml = { version = "0.8", default-features = false, features = ["parse"] }
 
 [profile.release]
