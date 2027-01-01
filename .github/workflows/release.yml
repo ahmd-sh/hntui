@@ -41,7 +41,7 @@ jobs:
       BIN: target/${{ matrix.target }}/release/hntui
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Rust
         run: |
@@ -104,7 +104,7 @@ jobs:
         run: tar -czf "hntui-${{ matrix.suffix }}.tar.gz" -C "$(dirname "$BIN")" hntui
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: hntui-${{ matrix.suffix }}
           path: hntui-${{ matrix.suffix }}.tar.gz
@@ -120,10 +120,10 @@ jobs:
       contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
