@@ -110,7 +110,7 @@ async fn main() -> std::io::Result<()> {
     // (it left saved posts or history behind) or a fresh install.
     let notes = match &state.notes_seen {
         Some(seen) => notes::since(Some(seen), VERSION),
-        None if !store::load_saved().is_empty() || !store::load_history().is_empty() => notes::since(None, VERSION),
+        None if !store::load_saved().is_empty() || !store::load_history().is_empty() => notes::since(Some("0.5.1"), VERSION),
         None => vec![],
     };
     if state.notes_seen.as_deref() != Some(VERSION) {

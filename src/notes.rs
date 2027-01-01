@@ -166,6 +166,9 @@ mod tests {
         assert_eq!(since(None, cur).len(), 1, "a changelog section for {cur}");
         assert_eq!(since(None, cur)[0].0, cur);
         assert_eq!(since(Some(cur), cur).len(), 0);
+        let versions = |seen| since(Some(seen), "0.6.1").iter().map(|s| s.0).collect::<Vec<_>>();
+        assert_eq!(versions("0.5.1"), ["0.6.1", "0.6.0"]);
+        assert_eq!(versions("0.6.0"), ["0.6.1"]);
         assert_eq!(since(Some("0.0.1"), cur).first().map(|s| s.0), Some(cur));
     }
 }

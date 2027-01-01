@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.1
+
+### Fixed
+
+- The help and links popups now have a solid background in the dark theme.
+
 ## 0.6.0
 
 hntui has been rewritten in Rust. It looks and works the same and no longer needs Bun.

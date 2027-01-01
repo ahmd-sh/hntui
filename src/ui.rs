@@ -693,7 +693,7 @@ fn links_popup(app: &App, c: &mut Canvas, t: &Theme, hits: &mut Hits) {
         })
         .collect();
     let content_h: i32 = rows.iter().map(|r| r.len() as i32).sum::<i32>() + (rows.len() as i32 - 1).max(0) + 2;
-    let area = modal(c, t, t.body, 0.7, content_h, &format!(" Links ({}) ", p.links.len()), hits, Overlay::Links);
+    let area = modal(c, t, t.body.with_alpha(1.0), 0.7, content_h, &format!(" Links ({}) ", p.links.len()), hits, Overlay::Links);
     // when the list doesn't fit, scroll it so the selected link shows
     let mut starts = vec![];
     let mut y = 0;
@@ -783,7 +783,7 @@ fn help_overlay(c: &mut Canvas, t: &Theme, list: bool, hits: &mut Hits) {
     }
     lines.push(vec![]);
     lines.push(styled("esc / ? close", Style::fg(t.status_hint)));
-    let area = modal(c, t, t.body, 0.6, lines.len() as i32, " Keyboard shortcuts ", hits, Overlay::Help);
+    let area = modal(c, t, t.body.with_alpha(1.0), 0.6, lines.len() as i32, " Keyboard shortcuts ", hits, Overlay::Help);
     c.push_clip(area);
     draw_lines(c, area.x, area.y, &lines);
     c.pop_clip();
@@ -827,8 +827,7 @@ fn notes_overlay(app: &mut App, c: &mut Canvas, t: &Theme, hits: &mut Hits) {
         [(v, _)] => format!(" What's new in hntui {v} "),
         _ => " What's new in hntui ".to_string(),
     };
-    // text, a blank line, the key hint. Opaque, unlike help: the screen
-    // showing through behind paragraphs of prose makes them hard to read.
+    // text, a blank line, the key hint
     let area = modal(c, t, t.body.with_alpha(1.0), 0.7, lines.len() as i32 + 2, &title, hits, Overlay::Notes);
     hits.push((area, Hit::ScrollArea(Pane::Notes)));
     let visible = (area.h - 2).max(1);
